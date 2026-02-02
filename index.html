@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Gridlock: UK Data Centre Race</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: #0b0e14; color: white; margin: 0; display: flex; flex-direction: column; align-items: center; }
+        h1 { font-weight: 200; letter-spacing: 4px; color: #4285f4; margin: 15px 0; }
+        #game-container { width: 1100px; height: 750px; background: #161b22; border-radius: 16px; display: flex; overflow: hidden; border: 1px solid #30363d; }
+        #sidebar { width: 340px; background: #0d1117; padding: 25px; display: flex; flex-direction: column; border-right: 1px solid #30363d; }
+        #map { flex-grow: 1; z-index: 1; }
+        .stat { margin-bottom: 15px; }
+        .stat-label { font-size: 0.7rem; color: #8b949e; text-transform: uppercase; }
+        .stat-value { font-size: 1.6rem; font-weight: 700; color: #58a6ff; }
+        .btn { background: #4285f4; color: white; border: none; padding: 12px; border-radius: 6px; cursor: pointer; margin-top: 8px; font-weight: 600; width: 100%; }
+        .btn:disabled { background: #21262d; color: #484f58; cursor: not-allowed; }
+        #rebate-btn { background: #1f6feb; display: none; }
+        #log { font-size: 0.8rem; height: 120px; overflow-y: auto; background: #010409; padding: 10px; border-radius: 8px; margin-top: auto; color: #7ee787; font-family: monospace; border: 1px solid #30363d; }
+        #overlay { display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 1000; flex-direction: column; align-items: center; justify-content: center; }
+        .summary-card { background: white; color: #202124; padding: 30px; border-radius: 12px; max-width: 500px; }
+    </style>
+</head>
+<body>
+
+    <h1>GRIDLOCK: THE UK DATA RACE</h1>
+
+    <div id="game-container">
+        <div id="overlay">
+            <div class="summary-card">
+                <h2 id="result-title">Mission Report</h2>
+                <p id="result-desc"></p>
+                <button class="btn" onclick="location.reload()">Restart Simulation</button>
+            </div>
+        </div>
+
+        <div id="sidebar">
+            <div class="stat">
+                <div class="stat-label">Investment Fund</div>
+                <div id="budget-display" class="stat-value">£5,000.0M</div>
+            </div>
+            <div class="stat">
+                <div class="stat-label">Months to 2030</div>
+                <div id="time-display" class="stat-value">60</div>
+            </div>
+            <div class="stat">
+                <div class="stat-label">Sites Active</div>
+                <div id="dc-display" class="stat-value">0 / 3</div>
+            </div>
+
+            <button class="btn" id="priority-btn" onclick="activatePriority()">Strategic Grid Priority (1 USE)</button>
+            <button class="btn" id="growth-btn" onclick="applyGrowthZone()">AI Growth Zone (Andromeda)</button>
+            <button class="btn" id="tdm-btn" onclick="applyTDM()">Implement TDM Reform</button>
+            <button class="btn" id="rebate-btn" onclick="applyRebate()">Energy Rebate Scheme</button>
+            
+            <div id="log">> Map Initialized.<br>> Goal: 3 sites, 450MW.<br>> Click colored zones to invest.</div>
+        </div>
+
+        <div id="map"></div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // --- GAME STATE ---
+        let state = {
+            budget: 5000000000,
+            months: 60,
+            built: 0,
+            elapsed: 0,
+            tdm: false,
+            rebate: false,
+            priorityActive: false,
+            priorityUsed: false,
+            gameOver: false,
+            opex: 10900000 // Monthly cost per DC
+        };
+
+        // --- MAP SETUP ---
+        const map = L.map('map').setView([54.5, -2.5], 6);
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+            attribution: '©OpenStreetMap'
+        }).addTo(map);
+
+        const regions = [
+            { name: "London/South East", lat: 51.5, lng: -0.12, cost: 2000000000, wait: 144, color: 'red' },
+            { name: "Midlands", lat: 52.48, lng: -1.89, cost: 1500000000, wait: 72, color: 'orange' },
+            { name: "Scotland", lat: 55.95, lng: -3.18, cost: 1200000000, wait: 36, color: 'green' },
+            { name: "Andromeda (NE)", lat: 54.97, lng: -1.61, cost: 1000000000, wait: 96, color: 'purple', isAndromeda: true }
+        ];
+
+        regions.forEach(r => {
+            r.circle = L.circle([r.lat, r.lng], {
+                color: r.color,
+                fillColor: r.color,
+                fillOpacity: 0.4,
+                radius: 40000
+            }).addTo(map).bindPopup(`<b>${r.name}</b><br>Wait: ${r.wait} months<br>Cost: £${(r.cost/1e9).toFixed(1)}B`);
+
+            r.circle.on('click', () => attemptBuild(r));
+        });
+
+        // --- GAME FUNCTIONS ---
+        function log(msg) {
+            const l = document.getElementById('log');
+            l.innerHTML = `> ${msg}<br>${l.innerHTML}`;
+        }
+
+        function activatePriority() {
+            if(state.priorityUsed) return;
+            state.priorityActive = true;
+            document.getElementById('priority-btn').classList.add('active');
+            log("PRIORITY ACTIVE: Next build queue set to 12mo.");
+        }
+
+        function applyGrowthZone() {
+            state.growthZone = true;
+            const andy = regions.find(r => r.isAndromeda);
+            andy.wait = 18;
+            andy.circle.setStyle({color: 'green', fillColor: 'green'});
+            document.getElementById('growth-btn').disabled = true;
+            log("ANDROMEDA UNLOCKED: AI Growth Zone bypassed queue.");
+        }
+
+        function applyTDM() {
+            state.tdm = true;
+            document.getElementById('tdm-btn').disabled = true;
+            log("TDM REFORM: Model training enabled.");
+        }
+
+        function applyRebate() {
+            state.rebate = true;
+            state.opex = 7100000;
+            document.getElementById('rebate-btn').disabled = true;
+            log("REBATE ACTIVE: OPEX reduced by 35%.");
+        }
+
+        function attemptBuild(r) {
+            if(state.gameOver) return;
+            let waitTime = state.priorityActive ? 12 : r.wait;
+
+            if (state.budget < r.cost) return log("ERROR: Insufficient Capex.");
+            if (waitTime > state.months) return log(`REJECTED: ${r.name} queue too long (${waitTime}mo).`);
+
+            state.budget -= r.cost;
+            state.built++;
+            
+            // Add Data Centre Marker
+            L.marker([r.lat + (Math.random()*0.1), r.lng + (Math.random()*0.1)]).addTo(map)
+                .bindPopup("Google Data Centre (150MW) - ONLINE");
+
+            log(`SUCCESS: ${r.name} Energized.`);
+
+            if(state.priorityActive) {
+                state.priorityActive = false;
+                state.priorityUsed = true;
+                document.getElementById('priority-btn').disabled = true;
+                document.getElementById('priority-btn').innerText = "Priority (USED)";
+            }
+
+            updateDisplay();
+            if(state.built >= 3) endGame(true);
+        }
+
+        function updateDisplay() {
+            document.getElementById('budget-display').innerText = `£${(state.budget / 1000000).toFixed(1)}M`;
+            document.getElementById('time-display').innerText = state.months;
+            document.getElementById('dc-display').innerText = `${state.built} / 3`;
+
+            if(state.elapsed >= 4 && state.built >= 1 && !state.rebate) {
+                document.getElementById('rebate-btn').style.display = 'block';
+            }
+        }
+
+        function endGame(win) {
+            state.gameOver = true;
+            document.getElementById('overlay').style.display = 'flex';
+            const title = document.getElementById('result-title');
+            const desc = document.getElementById('result-desc');
+
+            if (win && state.tdm) {
+                title.innerText = "MISSION SUCCESSFUL";
+                desc.innerText = "You built the UK's AI infrastructure by 2030. Strategic zoning and TDM reform secured the investment.";
+            } else if (win) {
+                title.innerText = "PARTIAL SUCCESS";
+                desc.innerText = "Buildings complete, but without TDM Reform, we can't train models. Compute is leaking to other markets.";
+            } else {
+                title.innerText = "MISSION FAILED";
+                desc.innerHTML = state.budget <= 0 ? "Bankrupt: High energy costs drained the fund." : "Grid queues blocked the 2030 rollout.";
+            }
+        }
+
+        // --- TIMER ---
+        setInterval(() => {
+            if(!state.gameOver && state.months > 0) {
+                state.months--;
+                state.elapsed++;
+                state.budget -= (state.built * state.opex);
+                if(state.budget <= 0) endGame(false);
+                updateDisplay();
+            } else if (state.months <= 0 && !state.gameOver) {
+                endGame(false);
+            }
+        }, 1500);
+
+    </script>
+</body>
+</html>
